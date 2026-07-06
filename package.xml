@@ -1,0 +1,29 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>aether_cam_driver</name>
+  <version>0.0.1</version>
+  <description>
+    AEtherCam ("Automotive Ethernet Camera") ROS2 driver for VAG (Volkswagen AG)
+    automotive Ethernet cameras: DHCP-lite discovery, stream-start probing, and per-camera
+    JPEG-over-AVTP (pre-standard, EtherType 0x88B5) reassembly, publishing
+    sensor_msgs/CompressedImage. Live capture via libpcap (setcap cap_net_raw+ep, no sudo
+    required for the whole node) or offline pcap/pcapng replay.
+  </description>
+  <maintainer email="yonvanom@gmail.com">YonVanom</maintainer>
+  <license>GPL-3.0-only</license>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+
+  <depend>rclcpp</depend>
+  <depend>sensor_msgs</depend>
+  <depend>libpcap-dev</depend>
+
+  <test_depend>ament_cmake_gtest</test_depend>
+  <test_depend>ament_lint_auto</test_depend>
+  <test_depend>ament_lint_common</test_depend>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>

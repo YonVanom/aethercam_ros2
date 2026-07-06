@@ -1,0 +1,13 @@
+# colcon workspace build artifacts (if this package is built in-place rather than
+# inside a separate ws/src/ layout)
+build/
+install/
+log/
+
+# Editor/IDE
+.vscode/
+.idea/
+
+# Python
+__pycache__/
+*.pyc

@@ -1,0 +1,85 @@
+# Default parameters for aether_cam_driver_node.
+#
+# Values here match the plan's "Key ROS2 parameters" section and the defaults declared in
+# aether_cam_node.hpp/.cpp (declare_parameters()/load_parameters()). Loaded by
+# launch/aether_cam.launch.py as the base params file; individual scalars can be overridden
+# from the command line without editing this file (see that launch file's docstring).
+#
+# camera_macs/camera_names are NOT launch-argument-overridable (parallel lists are awkward as
+# CLI args) -- edit them here, or point the launch file's params_file argument at your own copy.
+# See README.md for the MAC-based multi-camera topic naming scheme.
+
+/aether_cam_node:
+  ros__parameters:
+    # ---- capture source ----
+    # VLAN subinterface for the IP-level control channel (DHCP-lite, status listener, prober),
+    # e.g. "eth0.73". Must already exist -- this node never creates interfaces or assigns IPs
+    # (see README prerequisite). Required for live mode.
+    management_interface: ""
+    # Where the raw AVTP video capture actually binds; empty (default) means "same as
+    # management_interface". Set this to a dedicated VLAN subinterface (e.g. "eth0.86", no IP
+    # needed) if your camera's video stream rides a different VLAN than its control channel --
+    # see README for why a real subinterface is recommended over just pointing this at the
+    # physical interface. See aether_cam_node.hpp's video_interface_ doc comment for the full
+    # rationale.
+    video_interface: ""
+    # Non-empty selects offline replay mode (pcap/pcapng file) and disables the DHCP-lite
+    # responder and stream-start prober entirely -- no privileges needed in this mode.
+    pcap_replay_file: ""
+    # EtherType to filter on (pre-standard AVTP-like frames).
+    ethertype: 0x88B5
+    # Override the auto-generated BPF filter, e.g. "vlan and ether proto 0x88b5" if ever run
+    # against a physical trunk interface instead of a VLAN subinterface.
+    bpf_filter_override: ""
+    # Only needed as an alternative to giving video_interface its own VLAN subinterface (the
+    # recommended setup, see README) -- many NICs (e.g. Intel igb/e1000e) otherwise drop frames
+    # in hardware for VLANs with no registered subinterface. Requires apply_setcap.sh to have
+    # granted cap_net_admin.
+    promiscuous: false
+
+    # ---- DHCP-lite responder (live mode only) ----
+    dhcp_listen_port: 10067
+    dhcp_client_port: 10068
+    ip_base: "160.48.199.0"
+    ip_range_start: 10
+    ip_range_end: 126
+
+    # ---- camera status listener + stream-start prober (live mode only) ----
+    # Also the port a persistent listener watches for the camera's own periodic status pings --
+    # the probe is only ever sent in *reaction* to one of those (see README/aether_cam_node's
+    # class doc comment), not immediately after DHCP assignment.
+    probe_port: 30456
+    # Per-attempt budget for a single stream-start probe send-then-wait. A single attempt is
+    # enough: a probe is only sent in reaction to the camera having just proven it's reachable by
+    # pinging this host, and gets retried on the camera's own ping cadence for as long as it
+    # keeps announcing itself without actually streaming.
+    probe_timeout_ms: 3000
+    # How long a registered camera can go without a single AVTP packet before it's treated as no
+    # longer streaming and becomes eligible for a fresh stream-start probe (e.g. after
+    # reconnecting following a dropped link). Real streaming sends packets every ~33ms (30fps),
+    # so this is set far above normal jitter.
+    stream_liveness_timeout_ms: 5000
+
+    # ---- multi-camera naming (static map, optional) ----
+    # Parallel lists matched by index, e.g. camera_macs: ["5c:f8:00:6e:48:aa"],
+    # camera_names: ["front_left"]. A discovered MAC not present here falls back to
+    # "mac_<hex>" (lowercase hex of the MAC, no separators). See README.md.
+    #
+    # Deliberately omitted here rather than set to `[]`: rclcpp's YAML parameter parser cannot
+    # infer an element type from an empty array literal, which throws
+    # InvalidParameterValueException ("No parameter value set") at startup. The C++ side already
+    # declares these with an empty-vector default, so omitting them from this file is equivalent
+    # and avoids the bug. Uncomment and fill in real entries when you have MAC->name mappings:
+    # camera_macs: ["5c:f8:00:6e:48:aa"]
+    # camera_names: ["front_left"]
+    max_cameras: 8
+
+    # ---- per-camera reassembly watchdog ----
+    watchdog_max_packets_per_frame: 400
+    watchdog_timeout_ms: 500
+
+    # ---- diagnostics / test harness ----
+    # If non-empty, writes each completed frame as dump_dir/frame_%05d.jpg.
+    dump_dir: ""
+    # Replay mode only: exit once the replay file is exhausted.
+    exit_on_replay_eof: false
