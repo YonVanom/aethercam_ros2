@@ -80,6 +80,7 @@ VLAN subinterface at all (i.e. `management_interface` itself should be the physi
 ```bash
 source /opt/ros/humble/setup.bash    # or your ROS2 distro
 cd ros2_ws
+rosdep install --from-paths src --ignore-src -y    # libpcap-dev, libturbojpeg0-dev, etc.
 colcon build --packages-select aether_cam_driver --symlink-install
 source install/setup.bash
 ```
@@ -196,6 +197,69 @@ name, both of which are first-come/session-only under this node's DHCP-lite resp
 camera's topic name won't silently swap with another camera's between runs even without any
 configuration. `max_cameras` caps how many distinct MACs are tracked at once, defensively.
 
-## License
+## Timestamp source parameter
 
-GPLv3 — see [`LICENSE`](LICENSE).
+The `timestamp_source` parameter controls how `header.stamp` is set on published
+`sensor_msgs/msg/CompressedImage` messages:
+
+- **`"system"`** (default): Uses `this->now()` — the timestamp reflects the time the frame
+  completed reassembly and was published. This is always accurate regardless of whether PTP is
+  running. **Use this for most applications.**
+
+- **`"avtp"`**: Uses the camera's AVTP frame-start timestamp (offset 12-15, 32-bit BE,
+  nanoseconds-within-second) combined with ROS2 clock seconds, with boundary correction.
+  This timestamps the frame based on when the camera **captured** it, not when it was received.
+  When PTP is running, the camera's clock is synchronized with your host, so the timestamp is
+  **approximately 66ms behind real-time** (2 full frame intervals of latency).
+
+> **IMPORTANT:** The AVTP timestamp should only be used when PTP is **enabled and synchronized**.
+> Without PTP, the camera's internal clock drifts independently, leading to wildly inconsistent
+> timestamps. For detailed explanation, setup instructions, and timing statistics, see
+> [`docs/PTP_TIMESTAMP.md`](docs/PTP_TIMESTAMP.md).
+
+## Verifying timestamps: `check_timestamps.py`
+
+The package includes a Python helper script that subscribes to a CompressedImage topic and
+prints the delta between `header.stamp` and the ROS wall clock for every frame, then summary
+statistics (min/max/mean/stddev, inter-frame interval, effective fps) after N samples:
+
+```bash
+ros2 run aether_cam_driver check_timestamps.py [topic] [max_samples]
+
+# Example: 500 samples from a specific camera, then print stats and exit:
+ros2 run aether_cam_driver check_timestamps.py /front_left/image_raw/compressed 500
+```
+
+The `topic` argument defaults to `/image_raw/compressed` and is auto-completed with
+`/image_raw/compressed` if you pass just the camera namespace (e.g. `/front_left`).
+If `max_samples` is omitted, it runs forever (Ctrl-C to stop).
+
+A negative delta means the stamp is behind wall clock. With `"system"` mode the delta should be
+near zero; with `"avtp"` mode and PTP running, expect around **-66ms** (2 frame intervals — see
+[`docs/PTP_TIMESTAMP.md`](docs/PTP_TIMESTAMP.md) for details).
+
+## Uncompressed (raw) image publishing
+
+By default this node only publishes `sensor_msgs/msg/CompressedImage` (JPEG, on
+`<camera_id>/image_raw/compressed`) — the camera sends JPEG over the wire, so that's the
+zero-copy native format. Set `publish_raw:=true` to additionally decode each frame and publish
+`sensor_msgs/msg/Image` (encoding `rgb8`) on `<camera_id>/image_raw`:
+
+```bash
+ros2 launch aether_cam_driver aether_cam.launch.py \
+    management_interface:=eth0.73 video_interface:=eth0.86 publish_raw:=true
+```
+
+Decoding uses libjpeg-turbo (`FASTDCT`). The decode is **skipped entirely when the raw topic has
+zero subscribers** (`get_subscription_count() == 0`), so leaving `publish_raw` enabled costs
+nothing unless someone is actively subscribed. The `rgb8` encoding is the ROS standard
+(see REP-118); `cv_bridge` transparently converts to BGR for OpenCV consumers.
+
+
+
+All parameters (`management_interface`, `video_interface`, `ethertype`, `bpf_filter_override`,
+`promiscuous`, DHCP/probe ports, watchdog bounds, `dump_dir`, etc.) have defaults in
+`config/aether_cam_params.yaml` and can be overridden individually from the command line via
+the launch file's arguments — see `launch/aether_cam.launch.py` and run
+`ros2 launch aether_cam_driver aether_cam.launch.py --show-args` for the full list.
+

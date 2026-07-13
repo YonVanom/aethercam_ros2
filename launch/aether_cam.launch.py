@@ -141,6 +141,30 @@ def generate_launch_description():
             default_value='false',
             description='Replay mode only: exit once the replay file is exhausted (test-harness convenience).',
         ),
+        DeclareLaunchArgument(
+            'timestamp_source',
+            default_value='system',
+            description=(
+                'How to stamp header.stamp on published CompressedImage messages. '
+                '"system" (default): use this->now() (reassembly-complete time). '
+                '"avtp": hybrid mode — ROS2 clock seconds combined with the AVTP '
+                'frame-start timestamp\'s nanoseconds-within-second (camera-side '
+                'capture precision), with boundary correction for frames captured '
+                'near a second boundary. Best results when the host is also '
+                'PTP-synchronized, but the correction handles the general case.'
+            ),
+        ),
+        DeclareLaunchArgument(
+            'publish_raw',
+            default_value='false',
+            description=(
+                'If true, decode each completed JPEG with libjpeg-turbo and publish '
+                'sensor_msgs/msg/Image (encoding "rgb8") on <camera_id>/image_raw in '
+                'addition to the CompressedImage topic. The decode is skipped when the '
+                'raw topic has no subscribers, so enabling this costs nothing unless '
+                'someone is actually listening.'
+            ),
+        ),
     ]
 
     aether_cam_node = Node(
@@ -170,6 +194,8 @@ def generate_launch_description():
                 'watchdog_timeout_ms': LaunchConfiguration('watchdog_timeout_ms'),
                 'dump_dir': LaunchConfiguration('dump_dir'),
                 'exit_on_replay_eof': LaunchConfiguration('exit_on_replay_eof'),
+                'timestamp_source': LaunchConfiguration('timestamp_source'),
+                'publish_raw': LaunchConfiguration('publish_raw'),
             },
         ],
     )

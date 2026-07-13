@@ -83,3 +83,20 @@
     dump_dir: ""
     # Replay mode only: exit once the replay file is exhausted.
     exit_on_replay_eof: false
+
+    # ---- timestamp source ----
+    # How to stamp header.stamp on published CompressedImage messages.
+    # "system" (default): this->now() (reassembly-complete time).
+    # "avtp": hybrid mode -- ROS2 clock seconds combined with the AVTP frame-start
+    # timestamp's nanoseconds-within-second (camera-side capture precision), with boundary
+    # correction for frames captured near a second boundary. No PTP RPC needed; best results
+    # when the host is also PTP-synchronized (linuxptp), but the correction handles the general
+    # case as long as transit + reassembly delay < 500ms (always true for 30fps on a LAN).
+    timestamp_source: "system"
+
+    # ---- raw (uncompressed) image publishing ----
+    # If true, decode each completed JPEG with libjpeg-turbo and publish sensor_msgs/msg/Image
+    # (encoding "rgb8") on <camera_id>/image_raw, in addition to the CompressedImage on
+    # <camera_id>/image_raw/compressed. The decode is skipped entirely when the raw topic has
+    # zero subscribers, so enabling this costs nothing unless someone is actually subscribed.
+    publish_raw: false

@@ -22,6 +22,7 @@
 
 #include "rclcpp/rclcpp.hpp"
 #include "sensor_msgs/msg/compressed_image.hpp"
+#include "sensor_msgs/msg/image.hpp"
 
 #include "aether_cam_driver/camera_registry.hpp"
 #include "aether_cam_driver/camera_status_listener.hpp"
@@ -177,10 +178,15 @@ private:
   /// `create_publisher` callback.
   rclcpp::Publisher<sensor_msgs::msg::CompressedImage>::SharedPtr create_publisher_for_camera(
     const std::string & camera_id);
-  /// Builds and publishes a sensor_msgs/msg/CompressedImage (format "jpeg", header.stamp = now
-  /// per the plan's "Timestamp handling" scope decision) for `camera_id`, then, if dump_dir_ is
+  /// Builds and publishes a sensor_msgs/msg/CompressedImage (format "jpeg") for `camera_id`.
+  /// When timestamp_source_ == "avtp", header.stamp uses the ROS2 clock's seconds combined with
+  /// the AVTP frame-start timestamp's nanoseconds-within-second (camera-side capture precision),
+  /// with boundary correction for frames captured near a second boundary. When timestamp_source_
+  /// == "system", header.stamp = this->now() (reassembly-complete time). Then, if dump_dir_ is
   /// non-empty, calls maybe_dump_frame().
-  void publish_completed_frame(const std::string & camera_id, std::vector<uint8_t> jpeg_bytes);
+  void publish_completed_frame(
+    const std::string & camera_id, std::vector<uint8_t> jpeg_bytes,
+    uint32_t avtp_timestamp);
   /// If dump_dir_ is non-empty, writes `jpeg_bytes` to
   /// "<dump_dir_>/frame_<dumped_frame_count_, %05d>.jpg" and increments dumped_frame_count_ --
   /// for the offline verification workflow in the plan's Verification Plan.
@@ -230,6 +236,19 @@ private:
   int64_t watchdog_timeout_ms_ = 500;
   /// Optional; empty disables frame_%05d.jpg dumping.
   std::string dump_dir_;
+  /// "system" (default): header.stamp = this->now(). "avtp": header.stamp uses ROS2 clock
+  /// seconds + AVTP frame-start nanoseconds-within-second, with boundary correction. The "avtp"
+  /// mode gives camera-side capture precision (nanosecond-accurate within the second) without
+  /// requiring PTP RPC. Best results when the host is also PTP-synchronized (linuxptp), but the
+  /// boundary correction handles the general case as long as transit + reassembly delay < 500ms.
+  std::string timestamp_source_ = "system";
+  /// If true, in addition to publishing CompressedImage on `<camera_id>/image_raw/compressed`,
+  /// decode each completed JPEG with libjpeg-turbo and publish the raw pixels on
+  /// `<camera_id>/image_raw` (sensor_msgs/msg/Image, encoding "rgb8"). The decode is skipped
+  /// entirely (even when this is true) if the raw topic currently has zero subscribers, so
+  /// enabling this parameter costs nothing unless someone is actually subscribed to the raw
+  /// topic.
+  bool publish_raw_ = false;
   /// Test-harness convenience: only meaningful in replay mode.
   bool exit_on_replay_eof_ = false;
 
@@ -270,6 +289,23 @@ private:
   std::atomic<bool> shutting_down_{false};
   /// Global counter (not per-camera) used to name dump_dir_/frame_%05d.jpg files.
   uint64_t dumped_frame_count_ = 0;
+
+  // ---- raw image publishing (publish_raw_) ----
+
+  /// Per-camera sensor_msgs/msg/Image publisher, created alongside the CompressedImage publisher
+  /// in create_publisher_for_camera() when publish_raw_ is true. Stored in a side map on this
+  /// node rather than inside CameraEntry so camera_registry.hpp doesn't need to know about
+  /// sensor_msgs/msg/Image. Both the creation (capture_thread_, via get_or_create's callback) and
+  /// the consumption (capture_thread_, via publish_completed_frame) happen on the same thread,
+  /// and the map is destroyed only after capture_thread_ is joined in shutdown(), so no mutex.
+  std::unordered_map<std::string, rclcpp::Publisher<sensor_msgs::msg::Image>::SharedPtr>
+    raw_publishers_;
+
+  /// libjpeg-turbo decompressor handle. Stored as void* here to avoid pulling <turbojpeg.h> into
+  /// this public header (the turbojpeg include path is PRIVATE in CMakeLists.txt). Cast to
+  /// tjhandle in the .cpp. Initialized in start() iff publish_raw_ is true; destroyed in
+  /// shutdown() after capture_thread_ is joined (the only thread that uses it).
+  void* tj_decompressor_ = nullptr;
 };
 
 }  // namespace aether_cam_driver

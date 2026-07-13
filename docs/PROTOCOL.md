@@ -49,7 +49,7 @@ than it otherwise would.
 
 ## 2. Camera status ping
 
-Once configured, the camera sends a UDP datagram to the host on the probe port (default 30456)
+Once configured, the camera sends a UDP datagram to the host on the management port (30456)
 every 2 seconds exactly (measured directly from capture timestamps), as status telemetry. This
 driver doesn't currently parse the body below; it only uses each ping's arrival as a
 liveness/reachability signal. If the camera isn't currently known to be streaming -- either it
@@ -59,12 +59,7 @@ cooldown so pings don't queue a fresh attempt faster than one can actually compl
 actively streaming, further pings don't trigger anything.
 
 This ping and the stream-start probe (§3) share the same framing: a 24-byte fixed envelope
-followed by a Protocol Buffers-encoded body. This was confirmed directly -- feeding a captured
-payload's bytes from offset 24 onward to `protoc --decode_raw` parses cleanly with no schema
-needed. The camera's firmware (`app_data`) independently confirms this: it embeds a
-statically-linked `protobuf-lite` runtime plus generated message/enum names under a
-`bmw.fas.camera` package (e.g. `net.MACAddress`, matching the probe body in §3), so this isn't a
-coincidental byte pattern. No `.proto` schema has been recovered, so field/message names below are
+followed by a Protobuf-encoded body. Field/message names below are
 inferred from context, not authoritative.
 
 **Envelope** (bytes 0-23, shared with §3):
@@ -86,9 +81,9 @@ uint32 camera_id_octet = 2;    // this camera's own assigned IP's last octet -- 
                                 // host's octet here, not the camera's
 
 message StatusEntry {
-  uint32 type_id = 1;   // observed: 8, 14, 16
-  uint32 seq = 2;       // increments by 1 each time this type_id is reported
-  Value value = 3;
+  uint32 error_id = 1;  // observed: 8, 14, 16 -- these are error enum IDs (see below)
+  uint32 seq = 2;       // increments by 1 each time this error_id is reported
+  Value value = 3;      // the error's timestamp (ms), re-sampled each ping (see below)
   uint32 present = 4;   // constant 1
 }
 message Value {
@@ -96,22 +91,18 @@ message Value {
 }
 ```
 
-Confirmed against ~40 samples across 5 captures:
+Each `StatusEntry` appears to be **one currently-raised error**, making this ping a periodic
+active-error report rather than generic telemetry. The `error_id` values seen (8, 14, 16) match the
+camera's error enum exactly -- `PHY_COUNTER_NOK` (8), `PROTO_TIMEOUT` (14),
+`INSUFFICIENT_PTP_MESSAGING` (16) -- confirmed against the camera's own web-interface Errors page.
 
-- **`type_id` 14 and 16** are live millisecond counters: `value` increases by exactly 2000 every
-  ping, matching the measured 2-second ping interval exactly. The two run independently (different
-  phase offset per session), consistent with two separate subsystem uptimes.
-- **`type_id` 8** was only seen in a capture starting right at camera power-on: reported once
-  (`seq=1`), then repeated verbatim, unchanged, in every later ping -- reads as a one-shot
-  boot-latency marker rather than a live counter.
+This body is not otherwise used by the driver (only ping *arrival* matters for liveness), so this
+interpretation doesn't affect driver behavior; it's documented for completeness.
 
 ## 3. Stream-start probe
 
 A 49-byte UDP message (24-byte envelope, shared with §2, + 25-byte body), sent by the host to the
-camera's IP on the probe port, telling it to begin streaming to this host. The envelope's
-destination-octet byte (offset 19) must equal the destination camera's own assigned IP's last
-octet; a fixed value there only works for whichever camera happens to hold that address, and is
-rejected by every other camera.
+camera's IP on the management port, telling it to begin streaming to this host.
 
 **Body** (protobuf, offset 24 onward):
 
@@ -126,12 +117,10 @@ message MACAddress {
 ```
 
 `host_mac` is this host's own MAC on `management_interface`, telling the camera where to send its
-video stream. This message shape matches the `net.MACAddress` type name found among the firmware's
-embedded protobuf symbols.
+video stream.
 
 The camera replies with a 24-byte envelope and an empty body -- all information is in the
-envelope's result code (offset 7): `0x01` means the stream is starting, `0x02` means rejected
-(observed whenever the request's camera ID byte didn't match this camera).
+envelope's result code (offset 7): `0x01` means the stream is starting, `0x02` means rejected.
 
 ## 4. AVTP-like video stream
 
@@ -151,7 +140,7 @@ of this header, i.e. right after the Ethernet header and optional VLAN tag):
 | 3 | reserved | Constant `0x00`. |
 | 4-9 | stream_id[0:6] | Equals this packet's own Ethernet source MAC — used here to demultiplex multiple cameras sharing one link. |
 | 10-11 | stream_id[6:8] | A 2-byte "unique ID" tail, constant per camera unit; learned and validated per discovered camera. |
-| 12-15 | avtp_timestamp | `uint32`, big-endian. A real, monotonically increasing timestamp on frame-start packets (~33.33ms deltas at 30fps); always `0x00000000` on continuation packets. It's nanoseconds within the current second (wraps every ~1 second), not the low 32 bits of a free-running counter. This driver doesn't currently use PTP to resolve the seconds, so this is exposed only as diagnostic data; `header.stamp` uses local reassembly-complete time instead. |
+| 12-15 | avtp_timestamp | `uint32`, big-endian. A real, monotonically increasing timestamp on frame-start packets (~33.33ms deltas at 30fps); always `0x00000000` on continuation packets. It's nanoseconds within the current second (wraps every ~1 second). |
 | 16 | fragment marker A | `0x03` on the frame-start packet, `0x00` on the final packet, cycles `0/1/2` on other continuation packets. A second, independent frame-start signal. |
 | 17 | fragment marker B | `0xFF` on the frame-start packet, `0x00` on every other packet. A third, independent frame-start signal. |
 | 18 | unknown | Variable, not required for reassembly correctness — logged but not gated on. |

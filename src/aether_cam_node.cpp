@@ -9,6 +9,8 @@
 
 #include "aether_cam_driver/aether_cam_node.hpp"
 
+#include <turbojpeg.h>
+
 #include <array>
 #include <chrono>
 #include <cstddef>
@@ -128,6 +130,8 @@ void AetherCamNode::declare_parameters()
   this->declare_parameter<int64_t>("watchdog_timeout_ms", watchdog_timeout_ms_);
   this->declare_parameter<std::string>("dump_dir", dump_dir_);
   this->declare_parameter<bool>("exit_on_replay_eof", exit_on_replay_eof_);
+  this->declare_parameter<std::string>("timestamp_source", timestamp_source_);
+  this->declare_parameter<bool>("publish_raw", publish_raw_);
 }
 
 void AetherCamNode::load_parameters()
@@ -153,6 +157,8 @@ void AetherCamNode::load_parameters()
   this->get_parameter("watchdog_timeout_ms", watchdog_timeout_ms_);
   this->get_parameter("dump_dir", dump_dir_);
   this->get_parameter("exit_on_replay_eof", exit_on_replay_eof_);
+  this->get_parameter("timestamp_source", timestamp_source_);
+  this->get_parameter("publish_raw", publish_raw_);
 
   replay_mode_ = !pcap_replay_file_.empty();
 
@@ -227,6 +233,25 @@ void AetherCamNode::start()
     }
   }
 
+  // Initialize the libjpeg-turbo decompressor before the capture thread starts (it's the only
+  // thread that uses it, via publish_completed_frame). tjhandle is not thread-safe for concurrent
+  // use, but publish_completed_frame runs exclusively on capture_thread_, so a single handle is
+  // sufficient.
+  if (publish_raw_) {
+    tj_decompressor_ = tjInitDecompress();
+    if (tj_decompressor_) {
+      RCLCPP_INFO(
+        get_logger(),
+        "publish_raw is enabled: decoded raw frames will be published on "
+        "'<camera_id>/image_raw' (rgb8)");
+    } else {
+      RCLCPP_ERROR(
+        get_logger(),
+        "publish_raw is enabled but tjInitDecompress() failed; raw image publishing disabled");
+      publish_raw_ = false;
+    }
+  }
+
   capture_thread_ = std::thread(&AetherCamNode::capture_thread_main, this);
 
   if (!replay_mode_) {
@@ -285,6 +310,13 @@ void AetherCamNode::shutdown()
           static_cast<unsigned long>(entry.reassembler->completed_frame_count()),
           static_cast<unsigned long>(entry.reassembler->dropped_frame_count()));
       });
+  }
+
+  // Destroy the turbojpeg decompressor after capture_thread_ (the only thread that uses it) has
+  // been joined above.
+  if (tj_decompressor_) {
+    tjDestroy(static_cast<tjhandle>(tj_decompressor_));
+    tj_decompressor_ = nullptr;
   }
 
   RCLCPP_INFO(get_logger(), "AetherCamNode shut down");
@@ -442,7 +474,9 @@ void AetherCamNode::handle_packet(const CapturedPacket & packet)
           get_logger(), "Camera %s (%s): first complete frame received; streaming confirmed",
           entry->camera_id.c_str(), mac_to_colon_string(eth.src_mac).c_str());
       }
-      publish_completed_frame(entry->camera_id, entry->reassembler->take_completed_frame());
+      publish_completed_frame(
+        entry->camera_id, entry->reassembler->take_completed_frame(),
+        entry->reassembler->last_completed_avtp_timestamp());
       break;
     case PacketOutcome::FRAME_DROPPED:
       RCLCPP_WARN(
@@ -610,15 +644,28 @@ AetherCamNode::create_publisher_for_camera(const std::string & camera_id)
   RCLCPP_INFO(
     get_logger(), "Discovered new camera '%s'; publishing on '%s'",
     camera_id.c_str(), topic.c_str());
+
+  if (publish_raw_) {
+    // The raw twin topic: <camera_id>/image_raw (sensor_msgs/msg/Image, rgb8). Published from
+    // the same capture_thread_ that publishes the compressed topic; stored in raw_publishers_
+    // for lookup by publish_completed_frame().
+    const std::string raw_topic = camera_id + "/image_raw";
+    raw_publishers_[camera_id] =
+      this->create_publisher<sensor_msgs::msg::Image>(raw_topic, rclcpp::QoS(10));
+    RCLCPP_INFO(
+      get_logger(), "  raw frames on '%s' (rgb8)", raw_topic.c_str());
+  }
+
   return this->create_publisher<sensor_msgs::msg::CompressedImage>(topic, rclcpp::QoS(10));
 }
 
 void AetherCamNode::publish_completed_frame(
-  const std::string & camera_id, std::vector<uint8_t> jpeg_bytes)
+  const std::string & camera_id, std::vector<uint8_t> jpeg_bytes,
+  uint32_t avtp_timestamp)
 {
-  // publish_completed_frame() is only given camera_id/jpeg_bytes (see the header -- it does not
-  // receive the CameraEntry/publisher directly), so the publisher is re-derived here via
-  // CameraRegistry::for_each(), the only camera_id-keyed lookup the registry exposes. Cost is
+  // publish_completed_frame() is only given camera_id/jpeg_bytes/avtp_timestamp (see the header --
+  // it does not receive the CameraEntry/publisher directly), so the publisher is re-derived here
+  // via CameraRegistry::for_each(), the only camera_id-keyed lookup the registry exposes. Cost is
   // O(registered cameras), i.e. bounded by max_cameras (default 8) -- negligible once per
   // completed frame.
   rclcpp::Publisher<sensor_msgs::msg::CompressedImage>::SharedPtr publisher;
@@ -638,14 +685,91 @@ void AetherCamNode::publish_completed_frame(
   }
 
   sensor_msgs::msg::CompressedImage msg;
-  msg.header.stamp = this->now();  // Local reassembly-complete time, per the plan's "Timestamp
-                                    // handling" scope decision (raw avtp_timestamp is diagnostic
-                                    // only -- see JpegReassembler::last_completed_avtp_timestamp()).
+
+  if (timestamp_source_ == "avtp") {
+    // Hybrid timestamp: ROS2 clock seconds + AVTP nanoseconds-within-second.
+    //
+    // The AVTP timestamp is set by the camera's firmware at frame-capture time (nanoseconds
+    // within the current second of the camera's clock). this->now() is the host's ROS2 clock
+    // at reassembly-complete time. The total delay (capture → transit → reassembly → publish)
+    // is typically ~35-50ms for a 14-packet JPEG at 30fps, always well under the 500ms
+    // boundary-correction threshold.
+    //
+    // Boundary correction: if the AVTP ns is near the end of a second while the host's ns is
+    // near the beginning (or vice versa), the frame was captured in the adjacent second. The
+    // 500ms threshold is generous: any delay under 500ms produces a correct result, and normal
+    // operation has < 50ms of delay.
+    auto now = this->now();
+    int64_t total_ns = now.nanoseconds();
+    int64_t sec = total_ns / 1000000000LL;
+    uint32_t sys_ns = static_cast<uint32_t>(total_ns % 1000000000LL);
+    int64_t diff =
+      static_cast<int64_t>(avtp_timestamp) - static_cast<int64_t>(sys_ns);
+
+    constexpr int64_t HALF_SECOND_NS = 500000000;
+    if (diff > HALF_SECOND_NS) {
+      // avtp_ns >> sys_ns: frame was captured in the previous second.
+      sec -= 1;
+    } else if (diff < -HALF_SECOND_NS) {
+      // avtp_ns << sys_ns: frame was captured in the next second (shouldn't normally happen,
+      // but handle defensively).
+      sec += 1;
+    }
+
+    msg.header.stamp.sec = static_cast<int32_t>(sec);
+    msg.header.stamp.nanosec = avtp_timestamp;
+  } else {
+    // System time (default): reassembly-complete time.
+    msg.header.stamp = this->now();
+  }
+
   msg.header.frame_id = camera_id;
   msg.format = "jpeg";
   msg.data = std::move(jpeg_bytes);
 
   publisher->publish(msg);
+
+  // Optional raw (uncompressed) publish: decode the JPEG we just published and emit a
+  // sensor_msgs/msg/Image on <camera_id>/image_raw. Skipped entirely when publish_raw_ is false,
+  // or when the raw topic has zero subscribers (get_subscription_count() == 0) so the decode
+  // cost is only paid when someone is actually listening.
+  if (publish_raw_ && tj_decompressor_) {
+    const auto raw_it = raw_publishers_.find(camera_id);
+    if (raw_it != raw_publishers_.end() && raw_it->second->get_subscription_count() > 0) {
+      const tjhandle tj = static_cast<tjhandle>(tj_decompressor_);
+      int width = 0;
+      int height = 0;
+      int jpeg_subsamp = 0;
+      int jpeg_color_type = 0;
+      if (
+        tjDecompressHeader3(
+          tj, msg.data.data(), msg.data.size(), &width, &height, &jpeg_subsamp,
+          &jpeg_color_type) != 0) {
+        RCLCPP_WARN(
+          get_logger(), "Camera %s: tjDecompressHeader3 failed (%s); skipping raw publish",
+          camera_id.c_str(), tjGetErrorStr2(tj));
+      } else {
+        sensor_msgs::msg::Image raw_msg;
+        raw_msg.header = msg.header;
+        raw_msg.height = static_cast<uint32_t>(height);
+        raw_msg.width = static_cast<uint32_t>(width);
+        raw_msg.encoding = "rgb8";
+        raw_msg.is_bigendian = false;
+        raw_msg.step = static_cast<uint32_t>(width) * 3u;
+        raw_msg.data.resize(static_cast<size_t>(raw_msg.step) * raw_msg.height);
+        if (
+          tjDecompress2(
+            tj, msg.data.data(), msg.data.size(), raw_msg.data.data(), width, 0, height,
+            TJPF_RGB, TJFLAG_FASTDCT) != 0) {
+          RCLCPP_WARN(
+            get_logger(), "Camera %s: tjDecompress2 failed (%s); skipping raw publish",
+            camera_id.c_str(), tjGetErrorStr2(tj));
+        } else {
+          raw_it->second->publish(raw_msg);
+        }
+      }
+    }
+  }
 
   if (!dump_dir_.empty()) {
     maybe_dump_frame(camera_id, msg.data);

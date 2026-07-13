@@ -17,6 +17,10 @@ find_package(sensor_msgs REQUIRED)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(PCAP REQUIRED libpcap)
 
+# libjpeg-turbo for the optional raw-image decode path (publish_raw:=true). Same pkg-config
+# approach as libpcap above.
+pkg_check_modules(TURBOJPEG REQUIRED libturbojpeg)
+
 # ---------------------------------------------------------------------------
 # Library: every translation unit under src/ except main.cpp (the executable
 # entry point) goes into the library, so tests can link against the same
@@ -41,6 +45,14 @@ target_include_directories(${PROJECT_NAME} PUBLIC
 target_compile_options(${PROJECT_NAME} PUBLIC ${PCAP_CFLAGS_OTHER})
 target_link_libraries(${PROJECT_NAME} PUBLIC ${PCAP_LIBRARIES})
 target_link_directories(${PROJECT_NAME} PUBLIC ${PCAP_LIBRARY_DIRS})
+
+# turbojpeg is only used in aether_cam_node.cpp (the tjhandle is stored as void* in the header
+# to avoid leaking the turbojpeg header into the public include path), so PRIVATE here.
+target_include_directories(${PROJECT_NAME} PRIVATE ${TURBOJPEG_INCLUDE_DIRS})
+target_compile_options(${PROJECT_NAME} PRIVATE ${TURBOJPEG_CFLAGS_OTHER})
+target_link_libraries(${PROJECT_NAME} PRIVATE ${TURBOJPEG_LIBRARIES})
+target_link_directories(${PROJECT_NAME} PRIVATE ${TURBOJPEG_LIBRARY_DIRS})
+
 ament_target_dependencies(${PROJECT_NAME} PUBLIC rclcpp sensor_msgs)
 
 # ---------------------------------------------------------------------------
@@ -83,6 +95,13 @@ install(
 install(
   DIRECTORY config/
   DESTINATION share/${PROJECT_NAME}/config
+)
+
+# Python helper script for timestamp diagnostics. Installed to lib/${PROJECT_NAME}/
+# so it's available via `ros2 run aether_cam_driver check_timestamps.py`.
+install(
+  PROGRAMS scripts/check_timestamps.py
+  DESTINATION lib/${PROJECT_NAME}
 )
 
 ament_export_include_directories(include)
