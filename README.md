@@ -2,42 +2,43 @@
 
 # aether_cam_driver
 
-**AEtherCam** ("**A**utomotive **Ether**net **Cam**era") is a ROS2 (rclcpp) driver for VAG
-(Volkswagen AG — VW, Audi, etc.) automotive Ethernet cameras: DHCP-lite discovery,
-stream-start probing, and per-camera JPEG-over-AVTP (pre-standard, EtherType `0x88B5`)
-reassembly, publishing `sensor_msgs/msg/CompressedImage`. Live capture is via libpcap under a
-minimal `CAP_NET_RAW` capability (no `sudo` for the whole node); the same code path also replays
-a recorded `.pcap`/`.pcapng` file completely offline, with zero privileges.
+**AEtherCam** ("**A**utomotive **Ether**net **Cam**era") is a ROS 2 (rclcpp) driver for
+automotive Ethernet cameras of VAG (Volkswagen AG: VW, Audi and other brands). The driver:
 
-See [`docs/PROTOCOL.md`](docs/PROTOCOL.md) for the reverse-engineered wire protocol
-(DHCP-lite, status pings, stream-start handshake, AVTP-like frame format). This document covers
-the day-to-day prerequisite, build, privilege, and run steps.
+- gives each camera an IP address (DHCP-lite),
+- tells each camera to start its video stream,
+- reassembles the JPEG frames from the video packets (EtherType `0x88B5`), one stream for each
+  camera,
+- publishes each frame as `sensor_msgs/msg/CompressedImage`.
+
+The driver captures live packets with libpcap. It needs only the `CAP_NET_RAW` capability, not
+`sudo`. It can also replay a recorded `.pcap` or `.pcapng` file. Replay needs no privileges.
+
+[`docs/PROTOCOL.md`](docs/PROTOCOL.md) describes the wire protocol. This README tells you how to
+set up the network, build the driver and run it.
 
 ## Tested hardware
 
-Verified against camera part number **5Q0 980 546 A**, SW version **0017**, HW version **014**.
-Other part numbers/firmware revisions in the same camera family are likely compatible but
-unverified — see [`docs/PROTOCOL.md`](docs/PROTOCOL.md) if you need to confirm wire-format
-details against a different unit.
+Camera part number **5Q0 980 546 A**, SW version **0017**, HW version **014**. Other part numbers
+and versions are not tested.
 
-## Prerequisite: VLAN subinterfaces (external, not managed by this node)
+## Network setup
 
-This node **never creates network interfaces, VLAN subinterfaces, or IP addresses, and never
-requires `CAP_NET_ADMIN` in the recommended setup below**. It only opens sockets on interface
-names you give it via the `management_interface`/`video_interface` parameters. Standing up those
-interfaces is your job, done once, outside the node, with whatever your distro's normal network
-configuration tool is (netplan/NetworkManager/systemd-networkd).
+The driver does not create network interfaces and does not set IP addresses. Set up the
+interfaces one time, with the network tool of your system (netplan, NetworkManager or
+systemd-networkd).
 
-These cameras put their management traffic (DHCP-lite, status pings, the stream-start probe) on
-one VLAN (73 here), and their video stream on a second VLAN (86 here) — both are real, genuinely
-VLAN-tagged on the wire. The camera also appears to expect the host to be reachable at a fixed IP
-within its management subnet — `160.48.199.8` for the default `ip_base`/`ip_range_start`/
-`ip_range_end` range (`160.48.199.0`, `.10`-`.126`); use that address for the management VLAN's
-static IP rather than an arbitrary one in the range.
+The camera uses two VLANs:
 
-**Create a subinterface for each VLAN** — the management one with that static IP, and a second
-one for video with no IP at all (AVTP is pure L2). Example netplan snippet
-(`/etc/netplan/99-aether-cam.yaml`) on `eth0`:
+| VLAN | Traffic | Host interface |
+|---|---|---|
+| 73 | Management: DHCP-lite, status pings, stream start, PTP | VLAN subinterface with the IP address `160.48.199.6/25` |
+| 86 | Video | VLAN subinterface without an IP address |
+
+The host must use the IP address `160.48.199.6`. The camera sends its status pings only to this
+address.
+
+Example for netplan (`/etc/netplan/99-aether-cam.yaml`), with the camera on `eth0`:
 
 ```yaml
 network:
@@ -49,219 +50,224 @@ network:
     eth0.73:
       id: 73
       link: eth0
-      addresses: [160.48.199.8/24]
+      addresses: [160.48.199.6/25]
     eth0.86:
       id: 86
       link: eth0
 ```
 
-Apply with `sudo netplan apply`, then confirm both interfaces exist (`ip link show eth0.73`,
-`ip link show eth0.86`) before launching the node with
-`management_interface:=eth0.73 video_interface:=eth0.86`.
+1. Apply the configuration: `sudo netplan apply`.
+2. Make sure that the two interfaces exist: `ip link show eth0.73` and `ip link show eth0.86`.
+3. Start the driver with `management_interface:=eth0.73 video_interface:=eth0.86`.
 
-**Why a second subinterface, when the video VLAN needs no IP anyway?** Many NIC drivers (e.g.
-Intel `igb`/`e1000e`) do hardware VLAN RX filtering: frames tagged with a VLAN ID that has no
-subinterface registered on that NIC are silently dropped before they ever reach the kernel.
-Creating `eth0.86` (even IP-less) registers VLAN 86 in the NIC's hardware filter table, so this
-traffic gets through without needing promiscuous mode. Check with
-`ethtool -k eth0 | grep rx-vlan-filter` if you want to know whether your NIC does this.
+The video subinterface `eth0.86` is necessary also without an IP address. Many network cards
+(for example Intel `igb` and `e1000e`) drop frames of a VLAN that has no subinterface. To see if
+your card does this, use `ethtool -k eth0 | grep rx-vlan-filter`.
 
-**Alternative, if you'd rather not create a second subinterface**: set `video_interface` to the
-plain physical interface (e.g. `eth0`) and `promiscuous:=true` instead — raw packet capture on the
-physical interface sees every VLAN tag regardless of subinterfaces, and promiscuous mode disables
-the hardware VLAN filter that would otherwise drop untagged-for-this-NIC VLANs. This needs
-`CAP_NET_ADMIN` in addition to `CAP_NET_RAW` (see Privileges below), and passes the whole link's
-traffic up to this node's BPF filter rather than just VLAN 86.
-
-If your camera is instead reachable directly on a physical trunk interface rather than through a
-VLAN subinterface at all (i.e. `management_interface` itself should be the physical interface), see
-`bpf_filter_override` below.
+Alternative: set `video_interface:=eth0` and `promiscuous:=true`. The driver then captures the
+video from the physical interface. If libpcap cannot set promiscuous mode with `CAP_NET_RAW`
+only, also give `cap_net_admin` (see [Privileges](#privileges)).
 
 ## Build
 
+Put the repository in the `src` folder of a ROS 2 workspace, then build:
+
 ```bash
-source /opt/ros/humble/setup.bash    # or your ROS2 distro
-cd ros2_ws
-rosdep install --from-paths src --ignore-src -y    # libpcap-dev, libturbojpeg0-dev, etc.
+source /opt/ros/humble/setup.bash    # or your ROS 2 distribution
+mkdir -p ~/ros2_ws/src
+cd ~/ros2_ws/src
+git clone https://github.com/YonVanom/aethercam_ros2.git
+cd ~/ros2_ws
+rosdep install --from-paths src --ignore-src -y
 colcon build --packages-select aether_cam_driver --symlink-install
 source install/setup.bash
 ```
 
-`--symlink-install` is recommended: it makes
-`launch/` and `config/` edits take effect without a rebuild. It does **not** change the setcap
-story below — see why.
+With `--symlink-install`, changes to `launch/` and `config/` have an effect without a new build.
 
-Run tests with `colcon test --packages-select aether_cam_driver` (gtest coverage for
-sequence-gap resync, watchdog bounds, EOI-split-across-chunk-boundary, and src-MAC mismatch
-rejection — the sample captures have zero natural packet loss, so these are synthetic).
-
-## Privileges: `setcap`, not `sudo` for the whole node
-
-Live capture needs a raw socket (libpcap) and `SO_BINDTODEVICE` (the DHCP-lite responder); both
-are covered by the single capability `CAP_NET_RAW` — no `CAP_NET_ADMIN` needed in the recommended
-setup (dedicated VLAN subinterfaces for both `management_interface` and `video_interface`, see
-above). The physical-interface-plus-`promiscuous:=true` alternative needs `CAP_NET_ADMIN` too.
-Rather than running the whole `aether_cam_driver_node` process as root just to get these, grant
-the capability directly to the compiled binary:
+To run the unit tests:
 
 ```bash
-./scripts/apply_setcap.sh
+colcon test --packages-select aether_cam_driver --ctest-args -R test_
+colcon test-result --verbose
 ```
 
-This resolves `install/aether_cam_driver/lib/aether_cam_driver/aether_cam_driver_node` through
-any symlink (`--symlink-install` installs a symlink into `build/`, and a capability set on a
-symlink is meaningless — it has to land on the real file), runs
-`sudo setcap cap_net_raw+ep <real file>`, and verifies with `getcap`. It auto-detects the
-`ros2_ws` directory from its own location, so it works whether you run it from the `ros2_ws`
-root or from anywhere else; pass an explicit path (`./scripts/apply_setcap.sh /path/to/ros2_ws`)
-to override.
+The tests check the parser of the video packets and the frame reassembly: sequence gaps, the
+watchdog limits, an end marker split across two packets, and packets from the wrong camera.
 
-If you're using the physical-interface-plus-`promiscuous:=true` alternative instead of the
-recommended dedicated-VLAN-subinterface setup, run
-`sudo setcap cap_net_raw,cap_net_admin+ep <real file>` manually instead (same real-file
-resolution as above) — `apply_setcap.sh` only grants `cap_net_raw` by default.
+## Privileges
 
-**You must re-run this after every rebuild.** A rebuild produces a new inode for the node binary
-(true regardless of `--symlink-install`), and Linux file capabilities live on the inode, not the
-path — so the capability granted before a rebuild simply doesn't apply to the new binary. There
-is no way around re-running it; it is deliberately not wired into `colcon build` or CMake
-`install()`, since that would require running plain, unprivileged builds as root.
+Live capture needs the `CAP_NET_RAW` capability. Give the capability to the driver binary, not
+`sudo` to the whole node. From the workspace folder:
 
-Offline replay mode (`pcap_replay_file` set) needs **no privileges at all** — `pcap_open_offline`
-never opens a raw socket, and the DHCP-lite responder / stream-start prober threads are not even
-started in that mode. Skip `apply_setcap.sh` entirely for offline-only use.
+```bash
+src/aethercam_ros2/scripts/apply_setcap.sh
+```
 
-## Running
+The script:
 
-### Offline replay (no hardware, no privileges)
+1. finds the real file of `install/aether_cam_driver/lib/aether_cam_driver/aether_cam_driver_node`
+   (with `--symlink-install` this path is a symbolic link),
+2. runs `sudo setcap cap_net_raw+ep` on the real file,
+3. shows the result with `getcap`.
+
+The script finds the workspace from its own location (`<workspace>/src/<repository>/scripts`). To
+use another workspace, give its path: `apply_setcap.sh /path/to/ros2_ws`.
+
+For the alternative with `promiscuous:=true`, if `cap_net_raw` is not sufficient, give the two
+capabilities manually: `sudo setcap cap_net_raw,cap_net_admin+ep <real file>`.
+
+**Run the script again after each build that links the binary again.** Linux removes the
+capability when the file changes.
+
+A binary with file capabilities ignores `LD_LIBRARY_PATH`. If the node cannot find the ROS
+libraries after `setcap`, build with `--symlink-install` (the binary then contains the path of
+the ROS libraries) or add the library folders to `/etc/ld.so.conf.d/`.
+
+Replay of a capture file (`pcap_replay_file`) needs no privileges. In replay mode the driver does
+not open network sockets.
+
+## Run
+
+### Replay a capture file
 
 ```bash
 ros2 launch aether_cam_driver aether_cam.launch.py \
-    pcap_replay_file:=/path/to/video.pcap \
+    pcap_replay_file:=/path/to/video.pcapng \
     dump_dir:=/tmp/aether_dump \
     exit_on_replay_eof:=true
 ```
 
-### Live hardware
+The driver reads the file as fast as possible. It does not replay the frames at their original
+rate.
 
-1. Confirm the VLAN subinterface prerequisite above is done (both `eth0.73` and `eth0.86`).
-2. Build, then `./scripts/apply_setcap.sh`.
-3. Launch with `management_interface` set to the management VLAN subinterface and
-   `video_interface` set to the video VLAN subinterface, and no `pcap_replay_file`:
+### Live camera
+
+1. Do the [network setup](#network-setup).
+2. Build, then run `apply_setcap.sh` (see [Privileges](#privileges)).
+3. Start the driver:
 
    ```bash
    ros2 launch aether_cam_driver aether_cam.launch.py \
        management_interface:=eth0.73 video_interface:=eth0.86
    ```
 
-4. Watch the logs for the DISCOVER -> OFFER -> probe -> streaming sequence, then
-   `ros2 topic hz /<camera_id>/image_raw/compressed` and `rqt_image_view` for a visual check.
-5. If DHCP/probing succeed but no frames ever arrive, try the physical-interface +
-   `promiscuous:=true` alternative from the Prerequisite section above. If that doesn't help
-   either, the design's assumption that frames are unicast to the host's own MAC may not hold on
-   your hardware either — worth a packet capture to check.
+4. Look for these log messages, in this order:
+   1. `Sent OFFER`: the camera received an IP address.
+   2. `isn't currently streaming; queuing a probe`: a status ping came from the camera, and the
+      driver sends the stream-start command.
+   3. `first complete frame received; streaming confirmed`.
+5. Check the frames: `ros2 topic hz /<camera_id>/image_raw/compressed` and `rqt_image_view`.
 
-All parameters (`management_interface`, `video_interface`, `ethertype`, `bpf_filter_override`,
-`promiscuous`, DHCP/probe ports, watchdog bounds, `dump_dir`, etc.) have defaults in
-`config/aether_cam_params.yaml` and
-can be overridden individually from the command line via the launch file's arguments — see
-`launch/aether_cam.launch.py` and run `ros2 launch aether_cam_driver aether_cam.launch.py --show-args`
-for the full list.
+If the camera gets an IP address but sends no frames:
 
-## Multi-camera topic naming
+- Make sure that the host uses `160.48.199.6` on the management VLAN.
+- Try the alternative with `promiscuous:=true` (see [Network setup](#network-setup)).
+- Record the traffic with a packet capture.
 
-Multiple cameras can share a single VLAN link; they are demultiplexed purely by Ethernet source
-MAC — no per-camera VLAN or IP split is required or supported. Each discovered
-camera is published on its own topic:
+## Parameters
+
+The defaults are in `config/aether_cam_params.yaml`. You can change each parameter as a launch
+argument, except `camera_macs` and `camera_names`. To see all launch arguments:
+`ros2 launch aether_cam_driver aether_cam.launch.py --show-args`.
+
+| Parameter | Default | Description |
+|---|---|---|
+| `management_interface` | `""` | Interface for DHCP-lite, status pings and stream start, for example `eth0.73`. Necessary for live mode. |
+| `video_interface` | `""` | Interface for the video capture, for example `eth0.86`. Empty: the same as `management_interface`. |
+| `pcap_replay_file` | `""` | Capture file to replay. If set, the driver does not use the network. |
+| `ethertype` | `0x88B5` | EtherType of the video packets. |
+| `bpf_filter_override` | `""` | BPF filter to use in place of the default filter. |
+| `promiscuous` | `false` | Capture the video in promiscuous mode. |
+| `dhcp_listen_port` | `10067` | UDP port for DHCP-lite DISCOVER. |
+| `dhcp_client_port` | `10068` | UDP port for DHCP-lite OFFER. |
+| `ip_base` | `"160.48.199.0"` | Network address for the cameras. |
+| `ip_range_start` | `10` | First host number for the cameras. |
+| `ip_range_end` | `126` | Last host number for the cameras. |
+| `probe_port` | `30456` | UDP port for status pings and the stream-start command. |
+| `probe_timeout_ms` | `3000` | Time to wait for the reply to a stream-start command. Also the minimum time between two commands to one camera. |
+| `stream_liveness_timeout_ms` | `5000` | Time without video packets after which the driver sends a new stream-start command. |
+| `ack_status_pings` | `true` | Reply to the status pings of the camera. Without a reply, the camera records error 14 (`PROTO_TIMEOUT`). |
+| `camera_macs` | (none) | MAC addresses for fixed camera names. Set only in a parameter file. |
+| `camera_names` | (none) | Names for the MAC addresses in `camera_macs`, in the same order. |
+| `max_cameras` | `8` | Maximum number of cameras. |
+| `watchdog_max_packets_per_frame` | `400` | Maximum number of packets in one frame. |
+| `watchdog_timeout_ms` | `500` | Maximum time for one frame. |
+| `dump_dir` | `""` | If set, the driver writes each frame as `frame_NNNNN.jpg` in this folder. |
+| `exit_on_replay_eof` | `false` | Replay only: stop at the end of the file. |
+| `timestamp_source` | `"system"` | `system` or `avtp`. See [Timestamps](#timestamps). |
+| `publish_raw` | `false` | Also publish decoded images. See [Decoded images](#decoded-images). |
+
+## Topics and camera names
+
+All cameras can use the same VLAN. The driver identifies each camera by its Ethernet source MAC
+address. It publishes each camera on its own topic, relative to the node namespace:
 
 ```
 <camera_id>/image_raw/compressed
 ```
 
-(relative to the node's namespace), where `camera_id` is resolved as:
+The driver sets `camera_id` as follows:
 
-1. **Static map** — if the discovered MAC appears in the parallel `camera_macs`/`camera_names`
-   parameters (configured in `config/aether_cam_params.yaml`, or your own params file), use the
-   matching name, e.g.:
+1. If the MAC address is in `camera_macs`, the driver uses the name at the same position in
+   `camera_names`. Set the two lists in a parameter file, for example:
 
    ```yaml
-   camera_macs:  ["5c:f8:00:6e:48:aa", "5c:f8:00:6e:48:bb"]
+   camera_macs:  ["94:f2:bb:aa:bb:cc", "94:f2:bb:aa:bb:dd"]
    camera_names: ["front_left", "front_right"]
    ```
 
-   giving topics `front_left/image_raw/compressed` and `front_right/image_raw/compressed`.
+   The two lists must have the same length. If not, the driver ignores them.
 
-2. **Fallback** — otherwise, `mac_<hex>`: lowercase hex of the MAC with no separators (e.g. MAC
-   `5c:f8:00:6e:48:aa` -> `mac_5cf8006e48aa`), giving topic `mac_5cf8006e48aa/image_raw/compressed`.
+2. If not, `camera_id` is `mac_` and the MAC address in lowercase hexadecimal, without
+   separators. Example: MAC `94:f2:bb:aa:bb:cc` gives the topic `mac_94f2bbaabbcc/image_raw/compressed`.
 
-The fallback is deterministic across restarts (unlike a discovery-order or assigned-IP-derived
-name, both of which are first-come/session-only under this node's DHCP-lite responder), so a
-camera's topic name won't silently swap with another camera's between runs even without any
-configuration. `max_cameras` caps how many distinct MACs are tracked at once, defensively.
+The name does not change when you start the driver again.
 
-## Timestamp source parameter
+## Timestamps
 
-The `timestamp_source` parameter controls how `header.stamp` is set on published
-`sensor_msgs/msg/CompressedImage` messages:
+The parameter `timestamp_source` sets `header.stamp` of each image:
 
-- **`"system"`** (default): Uses `this->now()` — the timestamp reflects the time the frame
-  completed reassembly and was published. This is always accurate regardless of whether PTP is
-  running. **Use this for most applications.**
+- **`system`** (default): the time of the host when the driver completes the frame. Use this
+  value for most applications. The frame was recorded earlier: the delay is one frame period
+  (about 33 ms) or more.
+- **`avtp`**: the time of the camera when its video encoder starts the frame. The camera sends
+  only the nanoseconds within the second. The driver adds the seconds of the ROS clock.
 
-- **`"avtp"`**: Uses the camera's AVTP frame-start timestamp (offset 12-15, 32-bit BE,
-  nanoseconds-within-second) combined with ROS2 clock seconds, with boundary correction.
-  This timestamps the frame based on when the camera **captured** it, not when it was received.
-  When PTP is running, the camera's clock is synchronized with your host, so the timestamp is
-  **approximately 66ms behind real-time** (2 full frame intervals of latency).
+Use `avtp` only when the camera clock is synchronized with PTP. Without PTP, the camera clock has
+a different offset after each start of the camera. See
+[`docs/PTP_TIMESTAMP.md`](docs/PTP_TIMESTAMP.md) for the PTP setup.
 
-> **IMPORTANT:** The AVTP timestamp should only be used when PTP is **enabled and synchronized**.
-> Without PTP, the camera's internal clock drifts independently, leading to wildly inconsistent
-> timestamps. For detailed explanation, setup instructions, and timing statistics, see
-> [`docs/PTP_TIMESTAMP.md`](docs/PTP_TIMESTAMP.md).
+### Check the timestamps
 
-## Verifying timestamps: `check_timestamps.py`
-
-The package includes a Python helper script that subscribes to a CompressedImage topic and
-prints the delta between `header.stamp` and the ROS wall clock for every frame, then summary
-statistics (min/max/mean/stddev, inter-frame interval, effective fps) after N samples:
+`check_timestamps.py` subscribes to an image topic. For each frame it shows the difference
+between `header.stamp` and the time of the host. After the given number of frames, it shows the
+statistics and stops:
 
 ```bash
-ros2 run aether_cam_driver check_timestamps.py [topic] [max_samples]
-
-# Example: 500 samples from a specific camera, then print stats and exit:
-ros2 run aether_cam_driver check_timestamps.py /front_left/image_raw/compressed 500
+ros2 run aether_cam_driver check_timestamps.py /mac_94f2bbaabbcc/image_raw/compressed 500
 ```
 
-The `topic` argument defaults to `/image_raw/compressed` and is auto-completed with
-`/image_raw/compressed` if you pass just the camera namespace (e.g. `/front_left`).
-If `max_samples` is omitted, it runs forever (Ctrl-C to stop).
+If you give only the camera namespace (for example `/front_left`), the script adds
+`/image_raw/compressed`. Without a number of frames, the script runs until you stop it with
+Ctrl-C. Give at least 2 frames.
 
-A negative delta means the stamp is behind wall clock. With `"system"` mode the delta should be
-near zero; with `"avtp"` mode and PTP running, expect around **-66ms** (2 frame intervals — see
-[`docs/PTP_TIMESTAMP.md`](docs/PTP_TIMESTAMP.md) for details).
+A negative difference means that the stamp is older than the time of the host.
 
-## Uncompressed (raw) image publishing
+## Decoded images
 
-By default this node only publishes `sensor_msgs/msg/CompressedImage` (JPEG, on
-`<camera_id>/image_raw/compressed`) — the camera sends JPEG over the wire, so that's the
-zero-copy native format. Set `publish_raw:=true` to additionally decode each frame and publish
-`sensor_msgs/msg/Image` (encoding `rgb8`) on `<camera_id>/image_raw`:
+The driver publishes the JPEG frames as `sensor_msgs/msg/CompressedImage` on
+`<camera_id>/image_raw/compressed`. With `publish_raw:=true` it also decodes each frame and
+publishes `sensor_msgs/msg/Image` (encoding `rgb8`) on `<camera_id>/image_raw`:
 
 ```bash
 ros2 launch aether_cam_driver aether_cam.launch.py \
     management_interface:=eth0.73 video_interface:=eth0.86 publish_raw:=true
 ```
 
-Decoding uses libjpeg-turbo (`FASTDCT`). The decode is **skipped entirely when the raw topic has
-zero subscribers** (`get_subscription_count() == 0`), so leaving `publish_raw` enabled costs
-nothing unless someone is actively subscribed. The `rgb8` encoding is the ROS standard
-(see REP-118); `cv_bridge` transparently converts to BGR for OpenCV consumers.
+The driver decodes with libjpeg-turbo. It decodes only while the topic `image_raw` has a
+subscriber.
 
+## License
 
-
-All parameters (`management_interface`, `video_interface`, `ethertype`, `bpf_filter_override`,
-`promiscuous`, DHCP/probe ports, watchdog bounds, `dump_dir`, etc.) have defaults in
-`config/aether_cam_params.yaml` and can be overridden individually from the command line via
-the launch file's arguments — see `launch/aether_cam.launch.py` and run
-`ros2 launch aether_cam_driver aether_cam.launch.py --show-args` for the full list.
-
+GPL-3.0. See [`LICENSE`](LICENSE).

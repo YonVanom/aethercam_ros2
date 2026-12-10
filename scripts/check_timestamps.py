@@ -8,10 +8,10 @@ Usage:
     ros2 run aether_cam_driver check_timestamps.py
 
     # Specific camera topic, 1000 samples then stats:
-    ros2 run aether_cam_driver check_timestamps.py /mac_94f2bbe1de0f 1000
+    ros2 run aether_cam_driver check_timestamps.py /mac_94f2bbaabbcc 1000
 
     # Full topic path, 100 samples:
-    ros2 run aether_cam_driver check_timestamps.py /mac_94f2bbe1de0f/image_raw/compressed 100
+    ros2 run aether_cam_driver check_timestamps.py /mac_94f2bbaabbcc/image_raw/compressed 100
 
 After max_samples (if given), prints min/max/mean/stddev of the delta and exits.
 """

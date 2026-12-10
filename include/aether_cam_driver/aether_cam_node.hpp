@@ -228,6 +228,9 @@ private:
   /// reconnect (which takes at least a few seconds of its own: DHCP/ARP, then status pings) is
   /// never mistaken for "still streaming".
   int64_t stream_liveness_timeout_ms_ = 5000;
+  /// If true, status_listener_ ACKs every valid status ping (see CameraStatusListener). The
+  /// camera raises error 14 (PROTO_TIMEOUT) for each ping not ACKed within 1000ms.
+  bool ack_status_pings_ = true;
   /// Parallel to camera_names_, matched by index; each entry is an "xx:xx:xx:xx:xx:xx" string.
   std::vector<std::string> camera_macs_;
   std::vector<std::string> camera_names_;
@@ -238,9 +241,10 @@ private:
   std::string dump_dir_;
   /// "system" (default): header.stamp = this->now(). "avtp": header.stamp uses ROS2 clock
   /// seconds + AVTP frame-start nanoseconds-within-second, with boundary correction. The "avtp"
-  /// mode gives camera-side capture precision (nanosecond-accurate within the second) without
-  /// requiring PTP RPC. Best results when the host is also PTP-synchronized (linuxptp), but the
-  /// boundary correction handles the general case as long as transit + reassembly delay < 500ms.
+  /// mode gives camera-side capture precision, but only when the camera is PTP-synchronised to
+  /// the same time base as the host clock: without PTP the camera clock has an arbitrary offset,
+  /// so the AVTP nanoseconds (and the stamps) are meaningless. The boundary correction also
+  /// assumes transit + reassembly delay < 500ms.
   std::string timestamp_source_ = "system";
   /// If true, in addition to publishing CompressedImage on `<camera_id>/image_raw/compressed`,
   /// decode each completed JPEG with libjpeg-turbo and publish the raw pixels on
@@ -282,7 +286,7 @@ private:
   std::queue<std::pair<std::optional<MacAddress>, std::string>> pending_probes_;
   /// Per-IP cooldown gate, guarded by prober_mutex_: try_enqueue_probe() refuses to queue another
   /// attempt for an IP already in this map with a not-yet-elapsed time. Without this, a camera
-  /// pinging every ~1s while it takes several seconds to actually start streaming would queue one
+  /// pinging every 2s while it takes several seconds to actually start streaming would queue one
   /// probe per ping, most of which are redundant/wasted by the time they're drained.
   std::unordered_map<std::string, std::chrono::steady_clock::time_point> next_probe_allowed_at_;
 

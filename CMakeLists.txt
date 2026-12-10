@@ -127,6 +127,11 @@ if(BUILD_TESTING)
   # captures have zero natural packet loss, so this can't be exercised from them).
   ament_add_gtest(test_jpeg_reassembler test/test_jpeg_reassembler.cpp)
   target_link_libraries(test_jpeg_reassembler ${PROJECT_NAME})
+
+  # Management-protocol envelope parse/build and status ping ACK, with fixtures lifted from the
+  # sample captures (no sockets).
+  ament_add_gtest(test_camera_status_listener test/test_camera_status_listener.cpp)
+  target_link_libraries(test_camera_status_listener ${PROJECT_NAME})
 endif()
 
 ament_package()

@@ -122,6 +122,7 @@ void AetherCamNode::declare_parameters()
   this->declare_parameter<int64_t>("probe_port", probe_port_);
   this->declare_parameter<int64_t>("probe_timeout_ms", probe_timeout_ms_);
   this->declare_parameter<int64_t>("stream_liveness_timeout_ms", stream_liveness_timeout_ms_);
+  this->declare_parameter<bool>("ack_status_pings", ack_status_pings_);
   this->declare_parameter<std::vector<std::string>>("camera_macs", camera_macs_);
   this->declare_parameter<std::vector<std::string>>("camera_names", camera_names_);
   this->declare_parameter<int64_t>("max_cameras", max_cameras_);
@@ -150,6 +151,7 @@ void AetherCamNode::load_parameters()
   this->get_parameter("probe_port", probe_port_);
   this->get_parameter("probe_timeout_ms", probe_timeout_ms_);
   this->get_parameter("stream_liveness_timeout_ms", stream_liveness_timeout_ms_);
+  this->get_parameter("ack_status_pings", ack_status_pings_);
   this->get_parameter("camera_macs", camera_macs_);
   this->get_parameter("camera_names", camera_names_);
   this->get_parameter("max_cameras", max_cameras_);
@@ -217,7 +219,7 @@ void AetherCamNode::start()
       });
 
     status_listener_ = std::make_unique<CameraStatusListener>(
-      management_interface_, static_cast<uint16_t>(probe_port_));
+      management_interface_, static_cast<uint16_t>(probe_port_), ack_status_pings_);
 
     stream_prober_ = std::make_unique<StreamStartProber>(
       management_interface_, static_cast<uint16_t>(probe_port_));
@@ -603,7 +605,7 @@ void AetherCamNode::handle_camera_status(const std::string & camera_ip)
   // directly -- see prober_thread_main()/the class doc comment for why probing must not happen
   // on this thread (status_listener_thread_), which needs to stay free to keep detecting other
   // cameras' pings. try_enqueue_probe() also skips this if `camera_ip` is still in its cooldown
-  // window, so a camera pinging every ~1s doesn't queue a fresh attempt on every single ping.
+  // window, so a camera pinging every 2s doesn't queue a fresh attempt on every single ping.
   if (try_enqueue_probe(mac, camera_ip)) {
     RCLCPP_INFO(
       get_logger(), "Camera %s (%s) isn't currently streaming; queuing a probe",

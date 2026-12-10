@@ -95,8 +95,9 @@ def generate_launch_description():
                 'Enable promiscuous mode on the capture socket. Only needed as an alternative '
                 'to giving video_interface its own VLAN subinterface (the recommended setup, '
                 'see README) -- many NICs (e.g. Intel igb/e1000e) otherwise drop frames in '
-                'hardware for VLANs with no registered subinterface. Requires apply_setcap.sh '
-                'to have granted cap_net_admin, see README.'
+                'hardware for VLANs with no registered subinterface. If libpcap cannot set '
+                'promiscuous mode with cap_net_raw (what apply_setcap.sh grants), also grant '
+                'cap_net_admin (see README).'
             ),
         ),
         DeclareLaunchArgument('dhcp_listen_port', default_value='10067'),
@@ -125,6 +126,14 @@ def generate_launch_description():
                 'packets every ~33ms (30fps), so this is set far above normal jitter.'
             ),
         ),
+        DeclareLaunchArgument(
+            'ack_status_pings',
+            default_value='true',
+            description=(
+                'ACK each status ping (every 2s) like the OEM host does. Without an ACK within '
+                '1000ms the camera raises error 14 (PROTO_TIMEOUT).'
+            ),
+        ),
         DeclareLaunchArgument('max_cameras', default_value='8'),
         DeclareLaunchArgument('watchdog_max_packets_per_frame', default_value='400'),
         DeclareLaunchArgument('watchdog_timeout_ms', default_value='500'),
@@ -150,8 +159,9 @@ def generate_launch_description():
                 '"avtp": hybrid mode — ROS2 clock seconds combined with the AVTP '
                 'frame-start timestamp\'s nanoseconds-within-second (camera-side '
                 'capture precision), with boundary correction for frames captured '
-                'near a second boundary. Best results when the host is also '
-                'PTP-synchronized, but the correction handles the general case.'
+                'near a second boundary. Use "avtp" only when the camera is '
+                'PTP-synchronised to the host clock: without PTP the camera clock has '
+                'an arbitrary offset, so the stamps are meaningless.'
             ),
         ),
         DeclareLaunchArgument(
@@ -189,6 +199,7 @@ def generate_launch_description():
                 'probe_port': LaunchConfiguration('probe_port'),
                 'probe_timeout_ms': LaunchConfiguration('probe_timeout_ms'),
                 'stream_liveness_timeout_ms': LaunchConfiguration('stream_liveness_timeout_ms'),
+                'ack_status_pings': LaunchConfiguration('ack_status_pings'),
                 'max_cameras': LaunchConfiguration('max_cameras'),
                 'watchdog_max_packets_per_frame': LaunchConfiguration('watchdog_max_packets_per_frame'),
                 'watchdog_timeout_ms': LaunchConfiguration('watchdog_timeout_ms'),

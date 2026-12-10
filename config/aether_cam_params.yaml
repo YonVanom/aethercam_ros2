@@ -33,8 +33,8 @@
     bpf_filter_override: ""
     # Only needed as an alternative to giving video_interface its own VLAN subinterface (the
     # recommended setup, see README) -- many NICs (e.g. Intel igb/e1000e) otherwise drop frames
-    # in hardware for VLANs with no registered subinterface. Requires apply_setcap.sh to have
-    # granted cap_net_admin.
+    # in hardware for VLANs with no registered subinterface. If libpcap cannot set promiscuous
+    # mode with cap_net_raw (what apply_setcap.sh grants), also grant cap_net_admin (see README).
     promiscuous: false
 
     # ---- DHCP-lite responder (live mode only) ----
@@ -59,6 +59,9 @@
     # reconnecting following a dropped link). Real streaming sends packets every ~33ms (30fps),
     # so this is set far above normal jitter.
     stream_liveness_timeout_ms: 5000
+    # ACK each status ping (every 2s) like the OEM host does. Without an ACK within 1000ms the
+    # camera raises error 14 (PROTO_TIMEOUT).
+    ack_status_pings: true
 
     # ---- multi-camera naming (static map, optional) ----
     # Parallel lists matched by index, e.g. camera_macs: ["5c:f8:00:6e:48:aa"],
@@ -89,9 +92,9 @@
     # "system" (default): this->now() (reassembly-complete time).
     # "avtp": hybrid mode -- ROS2 clock seconds combined with the AVTP frame-start
     # timestamp's nanoseconds-within-second (camera-side capture precision), with boundary
-    # correction for frames captured near a second boundary. No PTP RPC needed; best results
-    # when the host is also PTP-synchronized (linuxptp), but the correction handles the general
-    # case as long as transit + reassembly delay < 500ms (always true for 30fps on a LAN).
+    # correction for frames captured near a second boundary. Use it only when the camera is
+    # PTP-synchronised to the same time base as the host clock: without PTP the camera clock
+    # has an arbitrary offset, so the AVTP nanoseconds (and the stamps) are meaningless.
     timestamp_source: "system"
 
     # ---- raw (uncompressed) image publishing ----
