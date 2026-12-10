@@ -7,7 +7,7 @@ reassembly, publishing `sensor_msgs/msg/CompressedImage`. Live capture is via li
 minimal `CAP_NET_RAW` capability (no `sudo` for the whole node); the same code path also replays
 a recorded `.pcap`/`.pcapng` file completely offline, with zero privileges.
 
-See [`docs/PROTOCOL.md`](docs/PROTOCOL.md) for the full reverse-engineered wire protocol
+See [`docs/PROTOCOL.md`](docs/PROTOCOL.md) for the reverse-engineered wire protocol
 (DHCP-lite, status pings, stream-start handshake, AVTP-like frame format). This document covers
 the day-to-day prerequisite, build, privilege, and run steps.
 
