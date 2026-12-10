@@ -14,8 +14,7 @@ this document, except where a label says otherwise:
 - *(not verified)*: confirmed neither by the firmware nor by captures.
 - *(name inferred)*: the value or type is confirmed; the name is ours.
 
-Tested camera: part number 5Q0 980 546 A, SW version 0017, HW version 014. Other part numbers and
-versions are *(not verified)*.
+Tested camera: part number 5Q0 980 546 A. Other part numbers are *(not verified)*.
 
 **Warning.** The camera has a web interface at `http://<camera IP address>/`. **Do not click
 `Enter Bootloader`.** If you click it, the camera goes into the bootloader and does not operate.

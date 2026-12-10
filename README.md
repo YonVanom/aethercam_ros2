@@ -26,8 +26,7 @@ driver cannot install firmware.
 
 ## Tested hardware
 
-Camera part number **5Q0 980 546 A**, SW version **0017**, HW version **014**. Other part numbers
-and versions are not tested.
+Camera part number **5Q0 980 546 A**. Other part numbers are not tested.
 
 ## Network setup
 
