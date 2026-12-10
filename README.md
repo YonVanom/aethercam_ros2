@@ -1,3 +1,5 @@
+<img alt="AEtherCam" src="docs/logo/logo-any.svg" width="380">
+
 # aether_cam_driver
 
 **AEtherCam** ("**A**utomotive **Ether**net **Cam**era") is a ROS2 (rclcpp) driver for VAG
