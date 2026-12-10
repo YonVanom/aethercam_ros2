@@ -149,7 +149,7 @@ address to which the camera sends the video.
 message StartStream {
   Framerate framerate = 1;           // enum, necessary; the camera accepts only 0
   net.MACAddress destination = 2;    // necessary
-  uint64 unknown = 3;                // optional (meaning not verified)
+  uint64 ptp_time = 3;               // optional: PTP time of the host, or 0 (see below)
 }
 
 message net.MACAddress {
@@ -158,8 +158,12 @@ message net.MACAddress {
 ```
 
 The driver sends `framerate = 0`, the MAC address of `management_interface` in lowercase and
-`unknown = 0`. Its command is 49 bytes (24-byte envelope and 25-byte body). The OEM control unit
-sends a different value in field 3, and a command of 53 to 55 bytes.
+`ptp_time = 0`. Its command is 49 bytes (24-byte envelope and 25-byte body).
+
+The OEM control unit sends field 3 = 0 in some commands (49 bytes). In other commands field 3
+holds the PTP time of the OEM control unit when it sends the command: the seconds in the high
+32 bits, the nanoseconds in the low 32 bits *(capture only)*. These commands are 53 to 55 bytes.
+The camera does not need this value: it starts the stream also with field 3 = 0.
 
 The camera replies with a 24-byte envelope without a body:
 
