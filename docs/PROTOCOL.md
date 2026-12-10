@@ -17,6 +17,11 @@ this document, except where a label says otherwise:
 Tested camera: part number 5Q0 980 546 A, SW version 0017, HW version 014. Other part numbers and
 versions are *(not verified)*.
 
+**Warning.** The camera has a web interface at `http://<camera IP address>/`. **Do not click
+`Enter Bootloader`.** If you click it, the camera goes into the bootloader and does not operate.
+A power cycle does not repair it. To repair the camera, you must install the firmware again.
+`aether_cam_driver` cannot install firmware.
+
 The driver uses four exchanges with the camera:
 
 1. [DHCP-lite discovery](#1-dhcp-lite-discovery): the camera gets an IP address.
