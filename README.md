@@ -5,14 +5,14 @@
 **AEtherCam** ("**A**utomotive **Ether**net **Cam**era") is a ROS 2 (rclcpp) driver for
 automotive Ethernet cameras of VAG (Volkswagen AG: VW, Audi and other brands). The driver:
 
-- gives each camera an IP address (DHCP-lite),
+- gives each camera an IP address with DHCP-lite (a reduced form of DHCP),
 - tells each camera to start its video stream,
 - reassembles the JPEG frames from the video packets (EtherType `0x88B5`), one stream for each
   camera,
 - publishes each frame as `sensor_msgs/msg/CompressedImage`.
 
-The driver captures live packets with libpcap. It needs only the `CAP_NET_RAW` capability, not
-`sudo`. It can also replay a recorded `.pcap` or `.pcapng` file. Replay needs no privileges.
+The driver captures live packets with libpcap. It needs only the `CAP_NET_RAW` capability (a Linux permission for
+raw network access), not `sudo`. It can also replay a recorded `.pcap` or `.pcapng` file. Replay needs no privileges.
 
 [`docs/PROTOCOL.md`](docs/PROTOCOL.md) describes the wire protocol. This README tells you how to
 set up the network, build the driver and run it.
@@ -34,15 +34,16 @@ The driver does not create network interfaces and does not set IP addresses. Set
 interfaces one time, with the network tool of your system (netplan, NetworkManager or
 systemd-networkd).
 
-The camera uses two VLANs:
+The camera uses two VLANs. For each VLAN, the host needs a VLAN subinterface: a virtual network
+interface that receives the traffic of one VLAN.
 
 | VLAN | Traffic | Host interface |
 |---|---|---|
-| 73 | Management: DHCP-lite, status pings, stream start, PTP | VLAN subinterface with the IP address `160.48.199.6/25` |
+| 73 | Management: DHCP-lite, status pings, stream start, PTP (clock synchronization) | VLAN subinterface with the IP address `160.48.199.6/25` |
 | 86 | Video | VLAN subinterface without an IP address |
 
-The host must use the IP address `160.48.199.6`. The camera sends its status pings only to this
-address.
+The host must use the IP address `160.48.199.6`. The camera sends its status pings (a short
+message every 2 seconds) only to this address.
 
 Example for netplan (`/etc/netplan/99-aether-cam.yaml`), with the camera on `eth0`:
 
@@ -71,7 +72,8 @@ The video subinterface `eth0.86` is necessary also without an IP address. Many n
 your card does this, use `ethtool -k eth0 | grep rx-vlan-filter`.
 
 Alternative: set `video_interface:=eth0` and `promiscuous:=true`. The driver then captures the
-video from the physical interface. If libpcap cannot set promiscuous mode with `CAP_NET_RAW`
+video from the physical interface in promiscuous mode. In promiscuous mode, the network card
+passes all frames to the driver, also the frames for other addresses and VLANs. If libpcap cannot set promiscuous mode with `CAP_NET_RAW`
 only, also give `cap_net_admin` (see [Privileges](#privileges)).
 
 ## Build
@@ -183,7 +185,7 @@ argument, except `camera_macs` and `camera_names`. To see all launch arguments:
 | `video_interface` | `""` | Interface for the video capture, for example `eth0.86`. Empty: the same as `management_interface`. |
 | `pcap_replay_file` | `""` | Capture file to replay. If set, the driver does not use the network. |
 | `ethertype` | `0x88B5` | EtherType of the video packets. |
-| `bpf_filter_override` | `""` | BPF filter to use in place of the default filter. |
+| `bpf_filter_override` | `""` | BPF filter (the packet filter of libpcap) to use in place of the default filter. |
 | `promiscuous` | `false` | Capture the video in promiscuous mode. |
 | `dhcp_listen_port` | `10067` | UDP port for DHCP-lite DISCOVER. |
 | `dhcp_client_port` | `10068` | UDP port for DHCP-lite OFFER. |
@@ -240,7 +242,7 @@ The parameter `timestamp_source` sets `header.stamp` of each image:
 - **`avtp`**: the time of the camera when its video encoder starts the frame. The camera sends
   only the nanoseconds within the second. The driver adds the seconds of the ROS clock.
 
-Use `avtp` only when the camera clock is synchronized with PTP. Without PTP, the camera clock has
+Use `avtp` only when the camera clock is synchronized with PTP (Precision Time Protocol). Without PTP, the camera clock has
 a different offset after each start of the camera. See
 [`docs/PTP_TIMESTAMP.md`](docs/PTP_TIMESTAMP.md) for the PTP setup.
 
