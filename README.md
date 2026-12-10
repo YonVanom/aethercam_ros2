@@ -17,6 +17,13 @@ The driver captures live packets with libpcap. It needs only the `CAP_NET_RAW` c
 [`docs/PROTOCOL.md`](docs/PROTOCOL.md) describes the wire protocol. This README tells you how to
 set up the network, build the driver and run it.
 
+## Warning
+
+The camera has a web interface at `http://<camera IP address>/`. **Do not click
+`Enter Bootloader`.** If you click it, the camera goes into the bootloader and does not operate.
+A power cycle does not repair it. To repair the camera, you must install the firmware again. This
+driver cannot install firmware.
+
 ## Tested hardware
 
 Camera part number **5Q0 980 546 A**, SW version **0017**, HW version **014**. Other part numbers
